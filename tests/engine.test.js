@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateTerrain, carveCircle, surfaceY, isSolid, findSpawn, makeRng, planetGeometry, columnAngle, WORLD_W, WORLD_H } from '../js/terrain.js';
-import { stepProjectile, explode, settleTanks, checkFallout, damageAt, TANK_HALF_W, TANK_HALF_H } from '../js/physics.js';
+import { stepProjectile, stepPlane, explode, settleTanks, checkFallout, damageAt, TANK_HALF_W, TANK_HALF_H, PLANE_SPEED, PLANE_ASCEND_SPEED, PLANE_CRUISE_ALT } from '../js/physics.js';
 import { createGame, fire, update, selectWeapon, advanceTurn, forceSkip, chargePower, flipFacing, drainEvents, TANK_HP } from '../js/game.js';
 import { WEAPONS, getWeapon, fireWeapon, launchDirection, tankUp } from '../js/weapons.js';
 import { chooseShot } from '../js/ai.js';
@@ -402,3 +402,156 @@ test('4-player turn rotation cycles through all alive players', () => {
   }
   assert.deepEqual(order, [0, 1, 2, 3]);
 });
+
+test('napalm fires a plane, not a ballistic projectile', () => {
+  const state = createGame({ playerConfigs: [{ name: 'A' }, { name: 'B' }], seed: 600 });
+  const t = state.tanks[0];
+  t.unlocked.push('napalm');
+  t.ammo.napalm = 2;
+  t.weapon = 'napalm';
+  fire(state, { angle: 45, power: 50 });
+  assert.equal(state.projectiles.length, 1);
+  const p = state.projectiles[0];
+  assert.equal(p.type, 'napalm_plane');
+  assert.equal(p.phase, 'ascend');
+  assert.equal(p.direction, 1); // angle 45 <= 90 -> right
+});
+
+test('napalm plane direction follows aim angle (left/right)', () => {
+  const state = createGame({ playerConfigs: [{ name: 'A' }, { name: 'B' }], seed: 601 });
+  const t = state.tanks[0];
+  const right = fireWeapon(getWeapon('napalm'), t, 45, 50, state.planet, state.heights, state.width);
+  assert.equal(right.effects[0].p.direction, 1);
+  const left = fireWeapon(getWeapon('napalm'), t, 135, 50, state.planet, state.heights, state.width);
+  assert.equal(left.effects[0].p.direction, -1);
+});
+
+test('napalm plane power defines flight distance', () => {
+  const state = createGame({ playerConfigs: [{ name: 'A' }, { name: 'B' }], seed: 602 });
+  const t = state.tanks[0];
+  const low = fireWeapon(getWeapon('napalm'), t, 90, 25, state.planet, state.heights, state.width);
+  const high = fireWeapon(getWeapon('napalm'), t, 90, 100, state.planet, state.heights, state.width);
+  assert.ok(low.effects[0].p.targetDist < high.effects[0].p.targetDist);
+  assert.ok(Math.abs(high.effects[0].p.targetDist - state.width) < 1e-9, 'power 100 = full world width');
+});
+
+test('plane ascends radially to cruise altitude above all terrain', () => {
+  const g = planetGeometry(WORLD_W, WORLD_H);
+  const cruiseR = g.R + PLANE_CRUISE_ALT;
+  // Start at the surface at the top of the planet
+  const p = {
+    x: g.cx, y: g.topY,
+    vx: 0, vy: 0, age: 0,
+    phase: 'ascend', direction: 1,
+    targetDist: 100, flownDist: 0,
+  };
+  // Step until cruise phase
+  for (let i = 0; i < 600 && p.phase === 'ascend'; i++) stepPlane(p, WORLD_W, WORLD_H, 1 / 60);
+  assert.equal(p.phase, 'cruise');
+  const dist = Math.hypot(p.x - g.cx, p.y - g.cy);
+  assert.ok(Math.abs(dist - cruiseR) < 1, `at cruise radius (got ${dist.toFixed(1)}, want ${cruiseR.toFixed(1)})`);
+  // Cruise altitude clears the highest possible mountain (amp = height * 0.31)
+  const maxMountainR = g.R + WORLD_H * 0.31;
+  assert.ok(cruiseR > maxMountainR, 'cruise altitude clears max mountain height');
+});
+
+test('plane cruises at constant altitude relative to planet center', () => {
+  const g = planetGeometry(WORLD_W, WORLD_H);
+  const cruiseR = g.R + PLANE_CRUISE_ALT;
+  const p = {
+    x: g.cx, y: g.cy - cruiseR,
+    vx: PLANE_SPEED, vy: 0, age: 0,
+    phase: 'cruise', direction: 1,
+    targetDist: 500, flownDist: 0,
+  };
+  for (let i = 0; i < 120; i++) {
+    stepPlane(p, WORLD_W, WORLD_H, 1 / 60);
+    const dist = Math.hypot(p.x - g.cx, p.y - g.cy);
+    assert.ok(Math.abs(dist - cruiseR) < 0.5, `step ${i}: altitude constant (got ${dist.toFixed(2)})`);
+  }
+});
+
+test('plane is not affected by wind', () => {
+  const g = planetGeometry(WORLD_W, WORLD_H);
+  const cruiseR = g.R + PLANE_CRUISE_ALT;
+  // stepPlane takes no wind parameter — verify the signature has no wind influence
+  const p = {
+    x: g.cx, y: g.cy - cruiseR,
+    vx: PLANE_SPEED, vy: 0, age: 0,
+    phase: 'cruise', direction: 1,
+    targetDist: 200, flownDist: 0,
+  };
+  stepPlane(p, WORLD_W, WORLD_H, 1 / 60);
+  // After one step, speed should still be PLANE_SPEED (no wind added)
+  const speed = Math.hypot(p.vx, p.vy);
+  assert.ok(Math.abs(speed - PLANE_SPEED) < 1e-6, `speed unchanged (got ${speed})`);
+});
+
+test('plane arrives after flying targetDist and releases payload', () => {
+  const state = createGame({ playerConfigs: [{ name: 'A' }, { name: 'B' }], seed: 603 });
+  const t = state.tanks[0];
+  t.unlocked.push('napalm');
+  t.ammo.napalm = 2;
+  t.weapon = 'napalm';
+  fire(state, { angle: 90, power: 30 });
+  assert.equal(state.phase, 'resolving');
+  // Run the simulation until the plane releases its payload
+  let sawRelease = false;
+  let sawNapalmPayload = false;
+  for (let i = 0; i < 60 * 30 && state.phase === 'resolving'; i++) {
+    update(state, 1 / 60);
+    const events = drainEvents(state);
+    if (events.some((e) => e.type === 'napalm_release')) sawRelease = true;
+    if (state.projectiles.some((p) => p.type === 'napalm')) sawNapalmPayload = true;
+  }
+  assert.ok(sawRelease, 'plane released its payload');
+  assert.ok(sawNapalmPayload, 'napalm payload was spawned');
+});
+
+test('napalm payload is highly affected by wind (windFactor > 1)', () => {
+  const state = createGame({ playerConfigs: [{ name: 'A' }, { name: 'B' }], seed: 604 });
+  const t = state.tanks[0];
+  t.unlocked.push('napalm');
+  t.ammo.napalm = 2;
+  t.weapon = 'napalm';
+  fire(state, { angle: 90, power: 30 });
+  // Run until payload is released
+  for (let i = 0; i < 60 * 30; i++) {
+    update(state, 1 / 60);
+    drainEvents(state);
+    const payload = state.projectiles.find((p) => p.type === 'napalm');
+    if (payload) {
+      assert.ok(payload.windFactor > 1, `windFactor ${payload.windFactor} > 1`);
+      return;
+    }
+  }
+  assert.fail('payload was never released');
+});
+
+test('napalm impact spreads fires over ~3x tank width', () => {
+  const state = createGame({ playerConfigs: [{ name: 'A' }, { name: 'B' }], seed: 605 });
+  const tankWidth = TANK_HALF_W * 2;
+  const expectedWidth = tankWidth * 3;
+  // Directly simulate a napalm payload impact
+  const p = {
+    x: state.width / 2, y: 100,
+    vx: 0, vy: 0, age: 0,
+    weapon: 'napalm', owner: 0, type: 'napalm',
+    radius: 18, maxDamage: 12, napalm: 7,
+    flightSpeed: null, flightDistance: 0, parked: false,
+  };
+  state.projectiles.push(p);
+  state.phase = 'resolving';
+  // Run until impact
+  for (let i = 0; i < 60 * 10 && state.projectiles.length > 0; i++) {
+    update(state, 1 / 60);
+    drainEvents(state);
+  }
+  assert.ok(state.fires.length > 0, 'fires were created');
+  const xs = state.fires.map((f) => f.x);
+  const spread = Math.max(...xs) - Math.min(...xs);
+  // Allow some tolerance for jitter and edge clamping
+  assert.ok(spread >= expectedWidth * 0.5, `fire spread ${spread.toFixed(1)} >= ${(expectedWidth * 0.5).toFixed(1)}`);
+  assert.ok(spread <= expectedWidth * 1.5, `fire spread ${spread.toFixed(1)} <= ${(expectedWidth * 1.5).toFixed(1)}`);
+});
+

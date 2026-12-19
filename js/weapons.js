@@ -139,9 +139,35 @@ export function fireWeapon(weapon, tank, angleDeg, power, planet = planetGeometr
     case 'bunker':
       effects.push(baseProjectile({ type: 'bunker', drill: 46, radius: 30, maxDamage: 60 }));
       break;
-    case 'napalm':
-      effects.push(baseProjectile({ type: 'napalm', napalm: 5, radius: 18, maxDamage: 12 }));
+    case 'napalm': {
+      // Napalm is delivered by a small plane, not fired from the barrel.
+      // The plane ascends radially to a safe cruise altitude, flies tangentially
+      // at constant orbital radius (unaffected by wind/gravity), and releases the
+      // napalm payload when it reaches its destination. Power defines distance.
+      const direction = angleDeg <= 90 ? 1 : -1;
+      const flightDist = (power / 100) * width;
+      effects.push({
+        kind: 'projectile',
+        p: {
+          x: tank.x, y: tank.y,
+          vx: 0, vy: 0,
+          age: 0,
+          weapon: 'napalm',
+          owner: tank.index,
+          type: 'napalm_plane',
+          phase: 'ascend',
+          direction,
+          targetDist: flightDist,
+          flownDist: 0,
+          flightSpeed: null,
+          flightDistance: 0,
+          parked: false,
+          radius: 0,
+          maxDamage: 0,
+        },
+      });
       break;
+    }
     case 'shield':
       effects.push({ kind: 'shield', tank });
       break;

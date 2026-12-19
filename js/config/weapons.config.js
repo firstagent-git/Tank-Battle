@@ -15,8 +15,8 @@ export const WEAPON_CONFIG = [
   { id: 'bunker', name: 'Bunker Buster', ammo: 2, power: 0.8, flightSpeed: 0.25,
     desc: 'Drills into the ground, huge crater',
     startsUnlocked: false, buildable: true, buildTurns: 4, sprite: 'upgrade_bunker.png' },
-  { id: 'napalm', name: 'Napalm', ammo: 2, power: 0.75, flightSpeed: 0.25,
-    desc: 'Scatters burning fire',
+  { id: 'napalm', name: 'Napalm', ammo: 2, power: 0.75, flightSpeed: null,
+    desc: 'Plane bombing run; fire covers 3x tank width',
     startsUnlocked: false, buildable: true, buildTurns: 4, sprite: 'upgrade_napalm.png' },
   { id: 'shield', name: 'Shield', ammo: 3, power: 0, flightSpeed: null,
     desc: 'Blocks most damage until your next turn',
@@ -31,3 +31,4 @@ export const UPGRADE_CONFIG = {
   spriteScaleOfTank: 0.72,  // upgrade size relative to the tank width (0.30 * 1.6 * 1.5)
   hitRadiusPx: null,        // null = derive from the sprite size
 };
+

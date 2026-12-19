@@ -484,6 +484,7 @@ export function createRenderer(canvas) {
   const TRAIL_STYLE = {
     missile: { len: 22, color: '200,200,210', size: 2, puff: true },
     napalm: { len: 14, color: '255,120,20', size: 2 },
+    napalm_plane: { len: 20, color: '220,220,230', size: 1, puff: true },
     default: { len: 16, color: '255,240,200', size: 1 },
   };
   function updateAndDrawTrails(projectiles, t) {
@@ -678,6 +679,35 @@ export function createRenderer(canvas) {
     }
   }
 
+  // Draw the napalm delivery plane as a small pixel-art aircraft, rotated to
+  // face its direction of travel. During ascend it points radially outward;
+  // during cruise it points along its tangential velocity.
+  function drawPlane(p, g) {
+    let angle;
+    if (p.phase === 'ascend') {
+      // Point radially outward (away from planet center), plus 90° so the
+      // plane's nose (drawn along +x) faces the direction of travel.
+      angle = Math.atan2(p.y - g.cy, p.x - g.cx) + Math.PI / 2;
+    } else {
+      angle = Math.atan2(p.vy, p.vx);
+    }
+    ctx.save();
+    ctx.translate(Math.round(p.x), Math.round(p.y));
+    ctx.rotate(angle);
+    // fuselage
+    ctx.fillStyle = '#e8ecff';
+    ctx.fillRect(-7, -1, 14, 2);
+    // wings
+    ctx.fillRect(-2, -5, 4, 10);
+    // tail fin
+    ctx.fillStyle = '#b0b8d0';
+    ctx.fillRect(-7, -3, 3, 6);
+    // nose (orange warhead marker)
+    ctx.fillStyle = '#ff8f00';
+    ctx.fillRect(5, -1, 2, 2);
+    ctx.restore();
+  }
+
   function draw(state, t, dt) {
     const g = state.planet || planetGeometry(state.width, state.height);
     updateParticles(dt, g);
@@ -703,6 +733,7 @@ export function createRenderer(canvas) {
     updateAndDrawTrails(state.projectiles, t);
     for (const p of state.projectiles) {
       if (p.type === 'missile') drawSprite(SPRITES.missile, p.x - 5, p.y - 2);
+      else if (p.type === 'napalm_plane') drawPlane(p, g);
       else drawSprite(p.type === 'napalm' ? SPRITES.napalm : SPRITES.shell, p.x - 2, p.y - 2);
     }
 
@@ -720,4 +751,5 @@ export function createRenderer(canvas) {
     clearScorches() { scorches.length = 0; terrainDirty = true; },
   };
 }
+
 

@@ -1,6 +1,6 @@
 // Core game state machine. Pure module (no DOM) — unit-testable in Node.
 import { WORLD_W, WORLD_H, generateTerrain, planetGeometry, placeSpawns, makeRng, surfaceY } from './terrain.js';
-import { stepProjectile, bounceProjectile, explode, settleTanks, checkFallout, TANK_HALF_W, TANK_HALF_H } from './physics.js';
+import { stepProjectile, stepPlane, bounceProjectile, explode, settleTanks, checkFallout, TANK_HALF_W, TANK_HALF_H } from './physics.js';
 import { WEAPONS, getWeapon, fireWeapon, muzzlePosition, facingForAngle } from './weapons.js';
 import { createUpgrade, tickOwnerUpgrades, destroyUpgrade, removePlayerUpgrades, countCompleteUpgrades, isValidPlacement, upgradeSizePx, hitTestFire, hitTestExplosion, hitTestUpgrade } from './upgrades.js';
 
@@ -238,9 +238,12 @@ function impactProjectile(state, p) {
       break;
     case 'napalm': {
       explode(state, p.x, p.y, p.radius, p.maxDamage, { weapon: p.type });
-      const n = p.napalm || 5;
+      // Burn area covers roughly 3x the tank width, centered on the impact point.
+      const burnWidth = TANK_HALF_W * 2 * 3;
+      const n = p.napalm || 7;
       for (let i = 0; i < n; i++) {
-        const fx = p.x + (state.rng() * 2 - 1) * 44;
+        const spread = n > 1 ? (i / (n - 1) - 0.5) * burnWidth : 0;
+        const fx = p.x + spread + (state.rng() * 2 - 1) * 6;
         const fy = surfaceY(state.heights, fx, state.width);
         state.fires.push({ x: fx, y: fy, until: state.turn + 3, dps: 9, owner: p.owner, born: state.turn });
       }
@@ -282,8 +285,39 @@ function segmentHitsTank(state, x0, y0, x1, y1, owner, age) {
 
 function updateProjectiles(state, dt) {
   const survivors = [];
+  const spawned = [];
   for (const p of state.projectiles) {
     if (p.parked) { survivors.push(p); continue; }
+
+    if (p.type === 'napalm_plane') {
+      // Plane flight: ascend radially, then cruise at constant orbital altitude.
+      // Unaffected by wind, gravity, terrain, and tanks.
+      const res = stepPlane(p, state.width, state.height, dt);
+      if (res.arrived) {
+        // Destination reached: release the napalm payload. The payload inherits
+        // a fraction of the plane's velocity and is highly affected by wind.
+        state.events.push({ type: 'napalm_release', x: p.x, y: p.y });
+        spawned.push({
+          x: p.x, y: p.y,
+          vx: p.vx * 0.2, vy: p.vy * 0.2,
+          age: 0,
+          weapon: 'napalm',
+          owner: p.owner,
+          type: 'napalm',
+          flightSpeed: null,
+          flightDistance: 0,
+          parked: false,
+          radius: 18,
+          maxDamage: 12,
+          napalm: 7,
+          windFactor: 4,
+        });
+      } else {
+        survivors.push(p);
+      }
+      continue;
+    }
+
     const remaining = p.flightSpeed == null ? Infinity : Math.max(0, p.flightSpeed * state.width - p.flightDistance);
     const ox = p.x;
     const oy = p.y;
@@ -302,7 +336,7 @@ function updateProjectiles(state, dt) {
       if (impactProjectile(state, p)) survivors.push(p);
     }
   }
-  state.projectiles = survivors;
+  state.projectiles = [...survivors, ...spawned];
 }
 
 function updateFires(state) {
@@ -457,3 +491,4 @@ export function drainEvents(state) {
   state.events = [];
   return e;
 }
+
